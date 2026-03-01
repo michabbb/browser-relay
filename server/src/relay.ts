@@ -11,6 +11,7 @@ export interface ExtensionStatus {
   connected: boolean;
   attached: boolean;
   tabId?: number;
+  mode?: string;
 }
 
 export class Relay {
@@ -25,6 +26,8 @@ export class Relay {
   private attachedTabId: number | null = null;
   private keepaliveInterval: ReturnType<typeof setInterval> | null = null;
   private extensionConnected = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private closing = false;
 
   constructor(private port: number = 9876, clientId?: string) {
     this.clientId = clientId ?? randomUUID().slice(0, 8);
@@ -36,7 +39,7 @@ export class Relay {
     } catch (e: unknown) {
       if (e && typeof e === "object" && "code" in e && (e as { code: string }).code === "EADDRINUSE") {
         console.error(`[relay] Port ${this.port} in use, connecting as client...`);
-        await this.startAsClient();
+        await this.connectAsClient();
       } else {
         throw e;
       }
@@ -191,56 +194,85 @@ export class Relay {
     }
   }
 
-  // --- Client Mode ---
+  // --- Client Mode (with reconnection) ---
 
-  private startAsClient(): Promise<void> {
+  private connectAsClient(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const url = `ws://localhost:${this.port}/mcp-client/${this.clientId}`;
-      this.serverWs = new WebSocket(url);
+      this.mode = "client";
+      let resolved = false;
 
-      this.serverWs.on("open", () => {
-        this.mode = "client";
-        this.extensionConnected = true;
-        console.error(`[relay] Client mode — connected to relay server (clientId: ${this.clientId})`);
-        resolve();
-      });
+      const attempt = () => {
+        if (this.closing) return;
 
-      this.serverWs.on("message", (data) => {
+        const url = `ws://localhost:${this.port}/mcp-client/${this.clientId}`;
+        console.error(`[relay] Client connecting to ${url}...`);
+
         try {
-          const msg = JSON.parse(data.toString());
-          if (msg.type === "extension_status") {
-            this.extensionConnected = msg.connected as boolean;
-            console.error(`[relay] Extension ${this.extensionConnected ? "connected" : "disconnected"}`);
-            if (!this.extensionConnected) this.rejectAllPending("Extension disconnected");
-            return;
-          }
-          // Response to our pending request
-          const id = msg.id as string;
-          const req = this.pending.get(id);
-          if (!req) return;
-          clearTimeout(req.timer);
-          this.pending.delete(id);
-          if (msg.error) {
-            req.reject(new Error((msg.error as { message: string }).message));
-          } else {
-            req.resolve(msg.result);
-          }
+          this.serverWs = new WebSocket(url);
         } catch (e) {
-          console.error("[relay] Failed to parse server message:", e);
+          console.error("[relay] Client WebSocket creation failed:", e);
+          this.scheduleClientReconnect(attempt);
+          if (!resolved) { resolved = true; resolve(); } // Don't block MCP startup
+          return;
         }
-      });
 
-      this.serverWs.on("close", () => {
-        console.error("[relay] Disconnected from relay server");
-        this.extensionConnected = false;
-        this.rejectAllPending("Disconnected from relay server");
-      });
+        this.serverWs.on("open", () => {
+          this.extensionConnected = true;
+          console.error(`[relay] Client mode — connected to relay server (clientId: ${this.clientId})`);
+          if (!resolved) { resolved = true; resolve(); }
+        });
 
-      this.serverWs.on("error", (err) => {
-        console.error("[relay] Client connection error:", err.message);
-        reject(err);
-      });
+        this.serverWs.on("message", (data) => {
+          try {
+            const msg = JSON.parse(data.toString());
+            if (msg.type === "extension_status") {
+              this.extensionConnected = msg.connected as boolean;
+              console.error(`[relay] Extension ${this.extensionConnected ? "connected" : "disconnected"}`);
+              if (!this.extensionConnected) this.rejectAllPending("Extension disconnected");
+              return;
+            }
+            // Response to our pending request
+            const id = msg.id as string;
+            const req = this.pending.get(id);
+            if (!req) return;
+            clearTimeout(req.timer);
+            this.pending.delete(id);
+            if (msg.error) {
+              req.reject(new Error((msg.error as { message: string }).message));
+            } else {
+              req.resolve(msg.result);
+            }
+          } catch (e) {
+            console.error("[relay] Failed to parse server message:", e);
+          }
+        });
+
+        this.serverWs.on("close", () => {
+          console.error("[relay] Disconnected from relay server");
+          this.extensionConnected = false;
+          this.serverWs = null;
+          this.rejectAllPending("Disconnected from relay server");
+          // Reconnect automatically
+          this.scheduleClientReconnect(attempt);
+          if (!resolved) { resolved = true; resolve(); } // Don't block MCP startup
+        });
+
+        this.serverWs.on("error", (err) => {
+          console.error("[relay] Client connection error:", err.message);
+          // Error is followed by close event, which handles reconnect
+          if (!resolved) { resolved = true; resolve(); } // Don't block MCP startup
+        });
+      };
+
+      attempt();
     });
+  }
+
+  private scheduleClientReconnect(attemptFn: () => void): void {
+    if (this.closing) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    console.error("[relay] Will retry client connection in 2s...");
+    this.reconnectTimer = setTimeout(attemptFn, 2000);
   }
 
   // --- Public API ---
@@ -250,7 +282,10 @@ export class Relay {
       const ws = this.mode === "server" ? this.extensionWs : this.serverWs;
 
       if (!ws || ws.readyState !== WebSocket.OPEN) {
-        reject(new Error("Extension not connected. Load the browser-relay extension and ensure it connects to the WebSocket server."));
+        const detail = this.mode === "client"
+          ? `Client mode: serverWs ${this.serverWs ? `readyState=${this.serverWs.readyState}` : "null"} (reconnecting...)`
+          : `Server mode: extension ${this.extensionWs ? "not ready" : "not connected"}`;
+        reject(new Error(`Relay not connected. ${detail}`));
         return;
       }
 
@@ -273,14 +308,26 @@ export class Relay {
   }
 
   getStatus(): ExtensionStatus {
+    // For client mode, check actual WebSocket state rather than flag
+    let connected: boolean;
+    if (this.mode === "client") {
+      connected = this.serverWs?.readyState === WebSocket.OPEN && this.extensionConnected;
+    } else {
+      connected = this.extensionConnected;
+    }
+
     return {
-      connected: this.extensionConnected,
+      connected,
       attached: this.attachedTabId !== null,
       tabId: this.attachedTabId ?? undefined,
+      mode: this.mode,
     };
   }
 
   isConnected(): boolean {
+    if (this.mode === "client") {
+      return this.serverWs?.readyState === WebSocket.OPEN && this.extensionConnected;
+    }
     return this.extensionConnected;
   }
 
@@ -314,7 +361,9 @@ export class Relay {
   }
 
   async close(): Promise<void> {
+    this.closing = true;
     if (this.keepaliveInterval) clearInterval(this.keepaliveInterval);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.rejectAllPending("Server shutting down");
 
     if (this.mode === "server") {
