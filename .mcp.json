@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "browser-relay": {
+      "command": "node",
+      "args": ["/Users/applesnapple/Documents/ai_projects/browser-relay/server/dist/index.js"]
+    }
+  }
+}
