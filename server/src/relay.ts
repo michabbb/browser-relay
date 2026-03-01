@@ -11,20 +11,18 @@ export interface ExtensionStatus {
   connected: boolean;
   attached: boolean;
   tabId?: number;
-  tabTitle?: string;
-  tabUrl?: string;
 }
 
 export class Relay {
   private mode: "server" | "client" = "server";
   private wss: WebSocketServer | null = null;
-  private extensionWs: WebSocket | null = null; // Connection to Chrome extension (server mode)
-  private serverWs: WebSocket | null = null; // Connection to relay server (client mode)
-  private mcpClients = new Map<string, WebSocket>(); // MCP client connections (server mode)
+  private extensionWs: WebSocket | null = null;
+  private serverWs: WebSocket | null = null;
+  private mcpClients = new Map<string, WebSocket>();
   private pending = new Map<string, PendingRequest>();
   private nextId = 1;
   private clientId: string;
-  private attachedTabId: number | null = null; // This client's attached tab
+  private attachedTabId: number | null = null;
   private keepaliveInterval: ReturnType<typeof setInterval> | null = null;
   private extensionConnected = false;
 
@@ -69,7 +67,6 @@ export class Relay {
         const url = req.url ?? "/";
 
         if (url.startsWith("/mcp-client/")) {
-          // Another MCP process connecting as a client
           const remoteClientId = url.split("/mcp-client/")[1];
           console.error(`[relay] MCP client connected: ${remoteClientId}`);
           this.mcpClients.set(remoteClientId, ws);
@@ -77,7 +74,7 @@ export class Relay {
           ws.on("message", (data) => {
             try {
               const msg = JSON.parse(data.toString());
-              this.handleMcpClientMessage(remoteClientId, msg);
+              this.forwardToExtension(remoteClientId, msg);
             } catch (e) {
               console.error("[relay] Bad message from MCP client:", e);
             }
@@ -86,7 +83,6 @@ export class Relay {
           ws.on("close", () => {
             console.error(`[relay] MCP client disconnected: ${remoteClientId}`);
             this.mcpClients.delete(remoteClientId);
-            // Tell extension to detach this client's tab
             if (this.extensionWs?.readyState === WebSocket.OPEN) {
               this.extensionWs.send(JSON.stringify({
                 type: "client_disconnect",
@@ -95,14 +91,13 @@ export class Relay {
             }
           });
 
-          // Send current extension connection status
           ws.send(JSON.stringify({
             type: "extension_status",
             connected: this.extensionConnected,
           }));
 
         } else {
-          // Chrome extension connecting
+          // Chrome extension
           console.error("[relay] Extension connected");
           this.extensionWs = ws;
           this.extensionConnected = true;
@@ -116,7 +111,7 @@ export class Relay {
           ws.on("message", (data) => {
             try {
               const msg = JSON.parse(data.toString());
-              this.handleExtensionMessage(msg);
+              this.handleExtensionResponse(msg);
             } catch (e) {
               console.error("[relay] Failed to parse extension message:", e);
             }
@@ -130,9 +125,7 @@ export class Relay {
               clearInterval(this.keepaliveInterval);
               this.keepaliveInterval = null;
             }
-            // Reject all pending requests
             this.rejectAllPending("Extension disconnected");
-            // Notify all MCP clients
             for (const [, clientWs] of this.mcpClients) {
               if (clientWs.readyState === WebSocket.OPEN) {
                 clientWs.send(JSON.stringify({ type: "extension_status", connected: false }));
@@ -144,7 +137,6 @@ export class Relay {
             console.error("[relay] Extension WS error:", err.message);
           });
 
-          // Notify all MCP clients that extension connected
           for (const [, clientWs] of this.mcpClients) {
             if (clientWs.readyState === WebSocket.OPEN) {
               clientWs.send(JSON.stringify({ type: "extension_status", connected: true }));
@@ -155,53 +147,10 @@ export class Relay {
     });
   }
 
-  private handleExtensionMessage(msg: Record<string, unknown>): void {
-    if (msg.type === "keepalive") return;
-
-    if (msg.type === "status") {
-      // Status updates from extension — for the server's own status if needed
-      return;
-    }
-
-    // Response to a pending request — route by clientId
-    const id = msg.id as string;
-    const targetClientId = msg.clientId as string | undefined;
-
-    // If it's for a remote MCP client, forward it
-    if (targetClientId && targetClientId !== this.clientId) {
-      const clientWs = this.mcpClients.get(targetClientId);
-      if (clientWs?.readyState === WebSocket.OPEN) {
-        clientWs.send(JSON.stringify(msg));
-      }
-      return;
-    }
-
-    // It's for us (the server process)
-    const req = this.pending.get(id);
-    if (!req) {
-      console.error(`[relay] No pending request for id: ${id}`);
-      return;
-    }
-
-    clearTimeout(req.timer);
-    this.pending.delete(id);
-
-    if (msg.error) {
-      req.reject(new Error((msg.error as { message: string }).message));
-    } else {
-      req.resolve(msg.result);
-    }
-  }
-
-  private handleMcpClientMessage(remoteClientId: string, msg: Record<string, unknown>): void {
-    // Forward command to extension with the clientId tag
+  private forwardToExtension(remoteClientId: string, msg: Record<string, unknown>): void {
     if (this.extensionWs?.readyState === WebSocket.OPEN) {
-      this.extensionWs.send(JSON.stringify({
-        ...msg,
-        clientId: remoteClientId,
-      }));
+      this.extensionWs.send(JSON.stringify({ ...msg, clientId: remoteClientId }));
     } else {
-      // Extension not connected — send error back
       const clientWs = this.mcpClients.get(remoteClientId);
       if (clientWs?.readyState === WebSocket.OPEN) {
         clientWs.send(JSON.stringify({
@@ -210,6 +159,35 @@ export class Relay {
           error: { message: "Extension not connected" },
         }));
       }
+    }
+  }
+
+  private handleExtensionResponse(msg: Record<string, unknown>): void {
+    if (msg.type === "keepalive" || msg.type === "status") return;
+
+    const id = msg.id as string;
+    const targetClientId = msg.clientId as string | undefined;
+
+    // Route to remote MCP client if not for us
+    if (targetClientId && targetClientId !== this.clientId) {
+      const clientWs = this.mcpClients.get(targetClientId);
+      if (clientWs?.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify(msg));
+      }
+      return;
+    }
+
+    // For us (server process)
+    const req = this.pending.get(id);
+    if (!req) return;
+
+    clearTimeout(req.timer);
+    this.pending.delete(id);
+
+    if (msg.error) {
+      req.reject(new Error((msg.error as { message: string }).message));
+    } else {
+      req.resolve(msg.result);
     }
   }
 
@@ -222,7 +200,7 @@ export class Relay {
 
       this.serverWs.on("open", () => {
         this.mode = "client";
-        this.extensionConnected = true; // Assume connected until told otherwise
+        this.extensionConnected = true;
         console.error(`[relay] Client mode — connected to relay server (clientId: ${this.clientId})`);
         resolve();
       });
@@ -230,7 +208,23 @@ export class Relay {
       this.serverWs.on("message", (data) => {
         try {
           const msg = JSON.parse(data.toString());
-          this.handleServerMessage(msg);
+          if (msg.type === "extension_status") {
+            this.extensionConnected = msg.connected as boolean;
+            console.error(`[relay] Extension ${this.extensionConnected ? "connected" : "disconnected"}`);
+            if (!this.extensionConnected) this.rejectAllPending("Extension disconnected");
+            return;
+          }
+          // Response to our pending request
+          const id = msg.id as string;
+          const req = this.pending.get(id);
+          if (!req) return;
+          clearTimeout(req.timer);
+          this.pending.delete(id);
+          if (msg.error) {
+            req.reject(new Error((msg.error as { message: string }).message));
+          } else {
+            req.resolve(msg.result);
+          }
         } catch (e) {
           console.error("[relay] Failed to parse server message:", e);
         }
@@ -249,32 +243,7 @@ export class Relay {
     });
   }
 
-  private handleServerMessage(msg: Record<string, unknown>): void {
-    if (msg.type === "extension_status") {
-      this.extensionConnected = msg.connected as boolean;
-      console.error(`[relay] Extension ${this.extensionConnected ? "connected" : "disconnected"}`);
-      if (!this.extensionConnected) {
-        this.rejectAllPending("Extension disconnected");
-      }
-      return;
-    }
-
-    // Response to one of our pending requests
-    const id = msg.id as string;
-    const req = this.pending.get(id);
-    if (!req) return;
-
-    clearTimeout(req.timer);
-    this.pending.delete(id);
-
-    if (msg.error) {
-      req.reject(new Error((msg.error as { message: string }).message));
-    } else {
-      req.resolve(msg.result);
-    }
-  }
-
-  // --- Public API (same interface for both modes) ---
+  // --- Public API ---
 
   send(type: string, payload: Record<string, unknown> = {}, timeoutMs: number = 30_000): Promise<unknown> {
     return new Promise((resolve, reject) => {
@@ -299,6 +268,9 @@ export class Relay {
   }
 
   sendCDP(method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<unknown> {
+    if (this.attachedTabId === null) {
+      return Promise.reject(new Error("No tab attached. Use attach_tab first."));
+    }
     return this.send("cdp", { method, params, tabId: this.attachedTabId }, timeoutMs);
   }
 
@@ -315,11 +287,12 @@ export class Relay {
   }
 
   isAttached(): boolean {
-    return this.extensionConnected && this.attachedTabId !== null;
+    return this.attachedTabId !== null;
   }
 
   setAttachedTab(tabId: number | null): void {
     this.attachedTabId = tabId;
+    console.error(`[relay] Local tab state: ${tabId ?? "none"}`);
   }
 
   getAttachedTab(): number | null {
@@ -335,7 +308,7 @@ export class Relay {
   }
 
   private rejectAllPending(reason: string): void {
-    for (const [id, req] of this.pending) {
+    for (const [, req] of this.pending) {
       req.reject(new Error(reason));
       clearTimeout(req.timer);
     }
@@ -343,13 +316,10 @@ export class Relay {
   }
 
   async close(): Promise<void> {
-    if (this.keepaliveInterval) {
-      clearInterval(this.keepaliveInterval);
-    }
+    if (this.keepaliveInterval) clearInterval(this.keepaliveInterval);
     this.rejectAllPending("Server shutting down");
 
     if (this.mode === "server") {
-      // Tell extension to detach our tab
       if (this.extensionWs?.readyState === WebSocket.OPEN && this.attachedTabId !== null) {
         this.extensionWs.send(JSON.stringify({
           type: "client_disconnect",
@@ -358,7 +328,6 @@ export class Relay {
       }
       this.wss?.close();
     } else {
-      // Tell server we're disconnecting (server handles cleanup)
       this.serverWs?.close();
     }
   }
