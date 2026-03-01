@@ -2,19 +2,24 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Relay } from "./relay.js";
 import { registerAllTools } from "./tools/index.js";
+import { randomUUID } from "crypto";
 
-const relay = new Relay(9876);
+const clientId = randomUUID().slice(0, 8);
+const relay = new Relay(9876, clientId);
+
+// Start relay (server mode or client mode)
+await relay.start();
 
 const server = new McpServer({
   name: "browser-relay",
-  version: "1.0.0",
+  version: "2.0.0",
 });
 
 registerAllTools(server, relay);
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-console.error("[browser-relay] MCP server started on stdio");
+console.error(`[browser-relay] MCP server started (${relay.getMode()} mode, clientId: ${clientId})`);
 
 // Graceful shutdown
 process.on("SIGINT", async () => {

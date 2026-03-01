@@ -1,13 +1,18 @@
-// Browser Relay — Chrome Extension Service Worker
+// Browser Relay — Chrome Extension Service Worker (v2: Multi-Session)
 // Connects to the MCP relay server via WebSocket and executes CDP commands
+// Supports multiple simultaneous Claude Code sessions, each with their own tab
 
 const WS_URL = "ws://localhost:9876";
 const RECONNECT_DELAY = 3000;
 const KEEPALIVE_INTERVAL = 20000;
 
 let ws = null;
-let attachedTabId = null;
 let keepaliveTimer = null;
+
+// Track attached tabs per client: clientId -> tabId
+const clientTabs = new Map();
+// Track which tabs are attached (for cleanup): tabId -> Set<clientId>
+const tabClients = new Map();
 
 // --- WebSocket Connection ---
 
@@ -25,7 +30,6 @@ function connect() {
   ws.onopen = () => {
     console.log("[relay] Connected to server");
     setBadge("ON", "#4CAF50");
-    sendStatus();
     startKeepalive();
   };
 
@@ -76,29 +80,35 @@ function stopKeepalive() {
 async function handleMessage(msg) {
   if (msg.type === "keepalive") return;
 
-  const { id, type } = msg;
+  const { id, type, clientId } = msg;
+
+  // Handle client disconnect — detach their tab
+  if (type === "client_disconnect") {
+    await detachClientTab(clientId);
+    return;
+  }
 
   try {
     let result;
     switch (type) {
       case "cdp":
-        result = await executeCDP(msg.method, msg.params || {});
+        result = await executeCDP(msg.method, msg.params || {}, msg.tabId);
         break;
       case "list_tabs":
         result = await listTabs();
         break;
       case "attach_tab":
-        result = await attachTab(msg.tabId);
+        result = await attachTab(msg.tabId, clientId);
         break;
       case "detach_tab":
-        result = await detachTab();
+        result = await detachTab(clientId);
         break;
       default:
         throw new Error(`Unknown message type: ${type}`);
     }
-    send({ id, result });
+    send({ id, clientId, result });
   } catch (e) {
-    send({ id, error: { message: e.message || String(e) } });
+    send({ id, clientId, error: { message: e.message || String(e) } });
   }
 }
 
@@ -108,40 +118,16 @@ function send(msg) {
   }
 }
 
-function sendStatus() {
-  const statusMsg = {
-    type: "status",
-    attached: attachedTabId !== null,
-    tabId: attachedTabId,
-  };
+// --- Chrome Debugger (Multi-Tab) ---
 
-  if (attachedTabId !== null) {
-    chrome.tabs.get(attachedTabId, (tab) => {
-      if (chrome.runtime.lastError || !tab) {
-        statusMsg.attached = false;
-        statusMsg.tabId = null;
-        attachedTabId = null;
-      } else {
-        statusMsg.tabTitle = tab.title;
-        statusMsg.tabUrl = tab.url;
-      }
-      send(statusMsg);
-    });
-  } else {
-    send(statusMsg);
-  }
-}
-
-// --- Chrome Debugger ---
-
-async function executeCDP(method, params) {
-  if (attachedTabId === null) {
+async function executeCDP(method, params, tabId) {
+  if (!tabId) {
     throw new Error("No tab attached. Use attach_tab first.");
   }
 
   return new Promise((resolve, reject) => {
     chrome.debugger.sendCommand(
-      { tabId: attachedTabId },
+      { tabId },
       method,
       params,
       (result) => {
@@ -171,30 +157,48 @@ async function listTabs() {
   });
 }
 
-async function attachTab(tabId) {
-  // Detach from current tab if attached
-  if (attachedTabId !== null) {
-    await detachTab();
+async function attachTab(tabId, clientId) {
+  // Detach this client's previous tab if any
+  const prevTabId = clientTabs.get(clientId);
+  if (prevTabId !== undefined && prevTabId !== tabId) {
+    await detachTab(clientId);
   }
 
+  // Check if this tab is already attached by Chrome debugger
+  const existingClients = tabClients.get(tabId);
+  if (existingClients && existingClients.size > 0) {
+    // Tab already attached — just add this client to the tracking
+    clientTabs.set(clientId, tabId);
+    existingClients.add(clientId);
+    console.log(`[relay] Client ${clientId} sharing tab ${tabId} (${existingClients.size} clients)`);
+    return { attached: true, tabId, shared: true };
+  }
+
+  // Fresh attach
   return new Promise((resolve, reject) => {
     chrome.debugger.attach({ tabId }, "1.3", () => {
       if (chrome.runtime.lastError) {
         reject(new Error(chrome.runtime.lastError.message));
         return;
       }
-      attachedTabId = tabId;
-      console.log(`[relay] Attached to tab ${tabId}`);
-      setBadge("DBG", "#2196F3");
+
+      // Track the attachment
+      clientTabs.set(clientId, tabId);
+      if (!tabClients.has(tabId)) {
+        tabClients.set(tabId, new Set());
+      }
+      tabClients.get(tabId).add(clientId);
+
+      console.log(`[relay] Client ${clientId} attached to tab ${tabId}`);
+      updateBadge();
 
       // Enable required CDP domains
       Promise.all([
-        executeCDP("Page.enable", {}),
-        executeCDP("Runtime.enable", {}),
-        executeCDP("DOM.enable", {}),
-        executeCDP("Input.enable", {}).catch(() => {}), // Input.enable may not exist in all versions
+        executeCDP("Page.enable", {}, tabId),
+        executeCDP("Runtime.enable", {}, tabId),
+        executeCDP("DOM.enable", {}, tabId),
+        executeCDP("Input.enable", {}, tabId).catch(() => {}),
       ]).then(() => {
-        sendStatus();
         resolve({ attached: true, tabId });
       }).catch((e) => {
         reject(new Error(`Attached but failed to enable domains: ${e.message}`));
@@ -203,37 +207,70 @@ async function attachTab(tabId) {
   });
 }
 
-async function detachTab() {
-  if (attachedTabId === null) {
+async function detachTab(clientId) {
+  const tabId = clientTabs.get(clientId);
+  if (tabId === undefined) {
     return { detached: true };
   }
 
-  const tabId = attachedTabId;
-  return new Promise((resolve) => {
-    chrome.debugger.detach({ tabId }, () => {
-      if (chrome.runtime.lastError) {
-        console.warn("[relay] Detach warning:", chrome.runtime.lastError.message);
-      }
-      attachedTabId = null;
-      console.log(`[relay] Detached from tab ${tabId}`);
-      setBadge("ON", "#4CAF50");
-      sendStatus();
-      resolve({ detached: true, tabId });
-    });
-  });
+  // Remove this client from tracking
+  clientTabs.delete(clientId);
+  const clients = tabClients.get(tabId);
+  if (clients) {
+    clients.delete(clientId);
+
+    // Only actually detach from Chrome if no other clients need this tab
+    if (clients.size === 0) {
+      tabClients.delete(tabId);
+      return new Promise((resolve) => {
+        chrome.debugger.detach({ tabId }, () => {
+          if (chrome.runtime.lastError) {
+            console.warn("[relay] Detach warning:", chrome.runtime.lastError.message);
+          }
+          console.log(`[relay] Detached debugger from tab ${tabId} (no more clients)`);
+          updateBadge();
+          resolve({ detached: true, tabId });
+        });
+      });
+    } else {
+      console.log(`[relay] Client ${clientId} released tab ${tabId} (${clients.size} clients remaining)`);
+    }
+  }
+
+  updateBadge();
+  return { detached: true, tabId };
+}
+
+async function detachClientTab(clientId) {
+  await detachTab(clientId);
+  console.log(`[relay] Cleaned up client ${clientId}`);
 }
 
 // Handle debugger detach events (user closed DevTools, tab closed, etc.)
 chrome.debugger.onDetach.addListener((source, reason) => {
-  if (source.tabId === attachedTabId) {
-    console.log(`[relay] Debugger detached from tab ${source.tabId}: ${reason}`);
-    attachedTabId = null;
-    setBadge("ON", "#4CAF50");
-    sendStatus();
+  const tabId = source.tabId;
+  const clients = tabClients.get(tabId);
+  if (clients) {
+    console.log(`[relay] Debugger detached from tab ${tabId}: ${reason} (${clients.size} clients affected)`);
+    // Remove all client associations for this tab
+    for (const clientId of clients) {
+      clientTabs.delete(clientId);
+    }
+    tabClients.delete(tabId);
+    updateBadge();
   }
 });
 
 // --- Badge ---
+
+function updateBadge() {
+  const attachedCount = tabClients.size;
+  if (attachedCount > 0) {
+    setBadge(`${attachedCount}`, "#2196F3");
+  } else {
+    setBadge("ON", "#4CAF50");
+  }
+}
 
 function setBadge(text, color) {
   chrome.action.setBadgeText({ text });
@@ -243,4 +280,4 @@ function setBadge(text, color) {
 // --- Start ---
 
 connect();
-console.log("[relay] Service worker started");
+console.log("[relay] Service worker started (v2: multi-session)");
