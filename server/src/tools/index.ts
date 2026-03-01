@@ -34,6 +34,22 @@ function registerConnectionTools(server: McpServer, relay: Relay): void {
   );
 
   server.tool(
+    "create_tab",
+    "Create a new browser tab (opens in background, won't steal focus)",
+    {
+      url: z.string().optional().describe("URL to open (default: about:blank)"),
+    },
+    async ({ url }) => {
+      try {
+        const result = await relay.send("create_tab", { url });
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      } catch (e) {
+        return { content: [{ type: "text", text: `Error: ${(e as Error).message}` }] };
+      }
+    }
+  );
+
+  server.tool(
     "attach_tab",
     "Attach the debugger to a browser tab by its tab ID",
     {
@@ -44,6 +60,24 @@ function registerConnectionTools(server: McpServer, relay: Relay): void {
         const result = await relay.send("attach_tab", { tabId });
         relay.setAttachedTab(tabId);
         console.error(`[tools] attach_tab: set tabId=${tabId}, clientId=${relay.getClientId()}`);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      } catch (e) {
+        return { content: [{ type: "text", text: `Error: ${(e as Error).message}` }] };
+      }
+    }
+  );
+
+  server.tool(
+    "close_tab",
+    "Close a browser tab by its tab ID",
+    {
+      tabId: z.number().describe("The Chrome tab ID to close"),
+    },
+    async ({ tabId }) => {
+      try {
+        await relay.send("detach_tab");
+        relay.setAttachedTab(null);
+        const result = await relay.send("close_tab", { tabId });
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       } catch (e) {
         return { content: [{ type: "text", text: `Error: ${(e as Error).message}` }] };

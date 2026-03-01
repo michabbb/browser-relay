@@ -97,8 +97,14 @@ async function handleMessage(msg) {
       case "list_tabs":
         result = await listTabs();
         break;
+      case "create_tab":
+        result = await createTab(msg.url);
+        break;
       case "attach_tab":
         result = await attachTab(msg.tabId, clientId);
+        break;
+      case "close_tab":
+        result = await closeTab(msg.tabId);
         break;
       case "detach_tab":
         result = await detachTab(clientId);
@@ -142,6 +148,22 @@ async function executeCDP(method, params, tabId, clientId) {
         }
       }
     );
+  });
+}
+
+async function closeTab(tabId) {
+  return new Promise((resolve) => {
+    chrome.tabs.remove(tabId, () => {
+      resolve({ closed: true, tabId });
+    });
+  });
+}
+
+async function createTab(url) {
+  return new Promise((resolve) => {
+    chrome.tabs.create({ url: url || "about:blank", active: false }, (tab) => {
+      resolve({ id: tab.id, title: tab.title, url: tab.url });
+    });
   });
 }
 
