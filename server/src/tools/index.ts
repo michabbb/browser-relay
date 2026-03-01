@@ -42,8 +42,8 @@ function registerConnectionTools(server: McpServer, relay: Relay): void {
     async ({ tabId }) => {
       try {
         const result = await relay.send("attach_tab", { tabId });
-        // Track locally which tab this client is attached to
         relay.setAttachedTab(tabId);
+        console.error(`[tools] attach_tab: set tabId=${tabId}, clientId=${relay.getClientId()}`);
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       } catch (e) {
         return { content: [{ type: "text", text: `Error: ${(e as Error).message}` }] };

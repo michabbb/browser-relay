@@ -11,9 +11,6 @@ export function registerPageInfoTools(server: McpServer, relay: Relay): void {
       fullPage: z.boolean().optional().default(false).describe("Capture full scrollable page (default false)"),
     },
     async ({ quality, fullPage }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         let clip: Record<string, unknown> | undefined;
         if (fullPage) {
@@ -64,9 +61,6 @@ export function registerPageInfoTools(server: McpServer, relay: Relay): void {
     "Get the page title",
     {},
     async () => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: "document.title",
@@ -85,9 +79,6 @@ export function registerPageInfoTools(server: McpServer, relay: Relay): void {
     "Get the current page URL",
     {},
     async () => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: "window.location.href",

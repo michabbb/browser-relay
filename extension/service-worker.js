@@ -92,7 +92,7 @@ async function handleMessage(msg) {
     let result;
     switch (type) {
       case "cdp":
-        result = await executeCDP(msg.method, msg.params || {}, msg.tabId);
+        result = await executeCDP(msg.method, msg.params || {}, msg.tabId, clientId);
         break;
       case "list_tabs":
         result = await listTabs();
@@ -120,7 +120,11 @@ function send(msg) {
 
 // --- Chrome Debugger (Multi-Tab) ---
 
-async function executeCDP(method, params, tabId) {
+async function executeCDP(method, params, tabId, clientId) {
+  // Resolve tabId from clientId if not provided directly
+  if (!tabId && clientId) {
+    tabId = clientTabs.get(clientId);
+  }
   if (!tabId) {
     throw new Error("No tab attached. Use attach_tab first.");
   }

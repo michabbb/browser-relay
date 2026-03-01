@@ -268,9 +268,7 @@ export class Relay {
   }
 
   sendCDP(method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<unknown> {
-    if (this.attachedTabId === null) {
-      return Promise.reject(new Error("No tab attached. Use attach_tab first."));
-    }
+    // Let the extension resolve the tabId from clientId if we don't have it locally
     return this.send("cdp", { method, params, tabId: this.attachedTabId }, timeoutMs);
   }
 

@@ -10,9 +10,6 @@ export function registerQueryTools(server: McpServer, relay: Relay): void {
       selector: z.string().describe("CSS selector"),
     },
     async ({ selector }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: `
@@ -55,9 +52,6 @@ export function registerQueryTools(server: McpServer, relay: Relay): void {
       limit: z.number().optional().default(20).describe("Max elements to return (default 20)"),
     },
     async ({ selector, limit }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: `
@@ -99,9 +93,6 @@ export function registerQueryTools(server: McpServer, relay: Relay): void {
       selector: z.string().describe("CSS selector"),
     },
     async ({ selector }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: `document.querySelector(${JSON.stringify(selector)})?.textContent?.trim() ?? null`,
@@ -127,9 +118,6 @@ export function registerQueryTools(server: McpServer, relay: Relay): void {
       attribute: z.string().describe("Attribute name (e.g. 'href', 'src', 'data-id')"),
     },
     async ({ selector, attribute }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(attribute)}) ?? null`,

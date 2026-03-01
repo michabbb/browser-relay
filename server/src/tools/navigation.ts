@@ -8,9 +8,6 @@ export function registerNavigationTools(server: McpServer, relay: Relay): void {
     "Navigate to a URL in the attached browser tab",
     { url: z.string().describe("The URL to navigate to") },
     async ({ url }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached. Use attach_tab first." }] };
-      }
       try {
         await relay.sendCDP("Page.navigate", { url });
         // Wait briefly for navigation to start
@@ -32,9 +29,6 @@ export function registerNavigationTools(server: McpServer, relay: Relay): void {
     "Navigate back in browser history",
     {},
     async () => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         await relay.sendCDP("Runtime.evaluate", {
           expression: "window.history.back()",
@@ -53,9 +47,6 @@ export function registerNavigationTools(server: McpServer, relay: Relay): void {
     "Navigate forward in browser history",
     {},
     async () => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         await relay.sendCDP("Runtime.evaluate", {
           expression: "window.history.forward()",
@@ -74,9 +65,6 @@ export function registerNavigationTools(server: McpServer, relay: Relay): void {
     "Reload the current page",
     {},
     async () => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         await relay.sendCDP("Page.reload", {});
         await new Promise((r) => setTimeout(r, 1000));

@@ -10,9 +10,6 @@ export function registerInteractionTools(server: McpServer, relay: Relay): void 
       selector: z.string().describe("CSS selector of the element to click"),
     },
     async ({ selector }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         // Get element position and click it
         const result = await relay.sendCDP("Runtime.evaluate", {
@@ -67,9 +64,6 @@ export function registerInteractionTools(server: McpServer, relay: Relay): void 
       text: z.string().describe("Text to type"),
     },
     async ({ selector, text }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         // Focus the element first
         await relay.sendCDP("Runtime.evaluate", {
@@ -105,9 +99,6 @@ export function registerInteractionTools(server: McpServer, relay: Relay): void 
       value: z.string().describe("Value to set"),
     },
     async ({ selector, value }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: `
@@ -149,9 +140,6 @@ export function registerInteractionTools(server: McpServer, relay: Relay): void 
       selector: z.string().optional().describe("CSS selector of element to scroll (default: window)"),
     },
     async ({ direction, amount, selector }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const dx = direction === "right" ? amount : direction === "left" ? -amount : 0;
         const dy = direction === "down" ? amount : direction === "up" ? -amount : 0;
@@ -179,9 +167,6 @@ export function registerInteractionTools(server: McpServer, relay: Relay): void 
       value: z.string().describe("Value of the option to select"),
     },
     async ({ selector, value }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: `

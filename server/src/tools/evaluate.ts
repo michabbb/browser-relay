@@ -10,9 +10,6 @@ export function registerEvaluateTools(server: McpServer, relay: Relay): void {
       expression: z.string().describe("JavaScript expression to evaluate"),
     },
     async ({ expression }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression,
@@ -50,9 +47,6 @@ export function registerEvaluateTools(server: McpServer, relay: Relay): void {
       timeout: z.number().optional().default(5000).describe("Max wait time in ms (default 5000)"),
     },
     async ({ selector, timeout }) => {
-      if (!relay.isAttached()) {
-        return { content: [{ type: "text", text: "Error: No tab attached." }] };
-      }
       try {
         const result = await relay.sendCDP("Runtime.evaluate", {
           expression: `
