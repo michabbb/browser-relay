@@ -19,12 +19,18 @@ npm install
 npm run build
 ```
 
-### 2. Load the Chrome extension
+### 2. Install the Chrome extension
+
+#### Option A: Load unpacked (for development / personal use)
 
 1. Open `chrome://extensions/` in Chrome
 2. Enable **Developer mode** (top-right toggle)
 3. Click **Load unpacked** and select the `browser-relay/extension/` folder
 4. The extension badge shows **ON** (green) when connected, **OFF** (red) when not
+
+#### Option B: Install from Chrome Web Store (coming soon)
+
+Once published, install directly from the Chrome Web Store — no developer mode needed.
 
 ### 3. Add to your project
 
@@ -232,6 +238,49 @@ The extension uses Chrome's `chrome.debugger` API (CDP 1.3) for all browser inte
 - `create_tab` opens tabs with `active: false` so Chrome won't steal focus
 - Never use `console.log` in server code — it corrupts the stdio MCP protocol (use `console.error`)
 - Only one debugger session per tab — close DevTools if it conflicts
+
+## Publishing the Chrome Extension
+
+To publish to the Chrome Web Store so others can install with one click:
+
+### 1. Register as a Chrome Web Store developer
+
+- Go to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole)
+- Sign in with your Google account
+- Pay the one-time $5 registration fee
+
+### 2. Prepare the extension
+
+The extension is already structured correctly (`manifest.json`, icons, service worker). Package it:
+
+```bash
+cd browser-relay/extension
+zip -r ../browser-relay-extension.zip . -x ".*"
+```
+
+### 3. Upload and publish
+
+1. In the Developer Dashboard, click **New Item**
+2. Upload `browser-relay-extension.zip`
+3. Fill in the listing details:
+   - **Name**: Browser Relay
+   - **Summary**: Bridges Claude Code to your browser via Chrome DevTools Protocol
+   - **Description**: MCP server that gives Claude Code full control of Chrome — navigate, click, screenshot, fill forms, run JavaScript. Supports multiple simultaneous sessions.
+   - **Category**: Developer Tools
+   - **Screenshots**: Take screenshots of the extension popup showing connected status
+4. Set **Visibility** (Public, Unlisted, or Private)
+5. Click **Submit for Review**
+
+Review typically takes 1-3 business days. Once approved, anyone can install it from the Chrome Web Store.
+
+### 4. What users need after installing from the store
+
+The extension is only half the setup. Users still need to:
+1. Clone this repo and build the server (`npm install && npm run build`)
+2. Add `.mcp.json` to their project (or run `install.sh`)
+3. Restart Claude Code
+
+The extension auto-connects to `ws://localhost:9876` when the MCP server starts.
 
 ## License
 
