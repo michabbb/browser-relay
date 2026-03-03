@@ -2,11 +2,13 @@
 // Connects to the MCP relay server via WebSocket and executes CDP commands
 // Supports multiple simultaneous Claude Code sessions, each with their own tab
 
-const WS_URL = "ws://localhost:9876";
+const DEFAULT_HOST = "localhost";
+const WS_PORT = 9876;
 const RECONNECT_DELAY = 3000;
 const KEEPALIVE_INTERVAL = 20000;
 
 let ws = null;
+let wsUrl = `ws://${DEFAULT_HOST}:${WS_PORT}`;
 let keepaliveTimer = null;
 
 // Track attached tabs per client: clientId -> tabId
@@ -16,11 +18,20 @@ const tabClients = new Map();
 
 // --- WebSocket Connection ---
 
-function connect() {
+async function loadHost() {
+  const { relayHost } = await chrome.storage.local.get("relayHost");
+  const host = relayHost || DEFAULT_HOST;
+  wsUrl = `ws://${host}:${WS_PORT}`;
+  return host;
+}
+
+async function connect() {
   if (ws && ws.readyState <= WebSocket.OPEN) return;
 
+  await loadHost();
+  console.log(`[relay] Connecting to ${wsUrl}`);
   try {
-    ws = new WebSocket(WS_URL);
+    ws = new WebSocket(wsUrl);
   } catch (e) {
     console.error("[relay] WebSocket creation failed:", e);
     scheduleReconnect();
@@ -302,6 +313,21 @@ function setBadge(text, color) {
   chrome.action.setBadgeText({ text });
   chrome.action.setBadgeBackgroundColor({ color });
 }
+
+// --- Reconnect on host change ---
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === "reconnect") {
+    console.log("[relay] Reconnecting (host changed)...");
+    if (ws) {
+      ws.onclose = null; // prevent auto-reconnect
+      ws.close();
+      ws = null;
+    }
+    stopKeepalive();
+    connect();
+  }
+});
 
 // --- Start ---
 

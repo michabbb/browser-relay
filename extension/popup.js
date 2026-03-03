@@ -104,5 +104,18 @@ async function detachTab() {
 
 document.getElementById("refreshBtn").addEventListener("click", refreshStatus);
 
+document.getElementById("saveHostBtn").addEventListener("click", async () => {
+  const host = document.getElementById("hostInput").value.trim() || "localhost";
+  await chrome.storage.local.set({ relayHost: host });
+  // Tell service worker to reconnect with new host
+  chrome.runtime.sendMessage({ type: "reconnect" });
+  setTimeout(refreshStatus, 1500);
+});
+
+// Load saved host
+chrome.storage.local.get("relayHost", (data) => {
+  document.getElementById("hostInput").value = data.relayHost || "localhost";
+});
+
 // Initial load
 refreshStatus();

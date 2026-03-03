@@ -7,7 +7,8 @@
   "permissions": [
     "debugger",
     "tabs",
-    "activeTab"
+    "activeTab",
+    "storage"
   ],
   "background": {
     "service_worker": "service-worker.js"
